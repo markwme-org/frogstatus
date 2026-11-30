@@ -128,6 +128,26 @@ jobs:
           jf docker push "$IMAGE"
           echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
 
+      - name: Tag the images with their owner
+        # Properties make "who acts on this finding" traceable. Findings from the base layers lead
+        # to the base image's owner (the platform team); findings from the application layers lead
+        # to the application image's owner. This is metadata by convention: it is searchable
+        # (AQL: @owner=platform-team) but does not route any work by itself.
+        env:
+          LOCAL_REPO: fs-docker-local
+          BASE_TAG: ${{ inputs.base_tag }}
+          NEWER_TAGS: ${{ inputs.newer_tags }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          IFS=',' read -ra TAGS <<< "${BASE_TAG},${NEWER_TAGS}"
+          for tag in "${TAGS[@]}"; do
+            tag="$(echo "$tag" | xargs)"
+            [ -z "$tag" ] && continue
+            jf rt set-props "${LOCAL_REPO}/node/${tag}/*" "owner=platform-team" \
+              || echo "::warning::could not tag node:${tag}"
+          done
+          jf rt set-props "${LOCAL_REPO}/base-image-demo/${IMAGE_TAG}/*" "owner=app-team"
+
       - name: Remove the cached remote copies of the base images
         # The pulls above leave multi-platform tag entries and in-toto attestation manifests in
         # the remote cache. Xray scans those as images with no findings and offers them as base

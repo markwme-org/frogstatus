@@ -4,6 +4,9 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
+# Image labels: Artifactory may surface these as docker.label.* properties.
+LABEL owner="app-team"
+
 WORKDIR /app
 
 # Application layers: dependencies were installed through Artifactory (Curation applies)

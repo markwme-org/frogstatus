@@ -91,7 +91,7 @@ jobs:
           NEWER_TAGS: ${{ inputs.newer_tags }}
         run: |
           mkdir -p "$RUNNER_TEMP/retag"
-          printf 'ARG SRC\nFROM ${SRC}\n' > "$RUNNER_TEMP/retag/Dockerfile"
+          printf 'ARG SRC\nFROM ${SRC}\nLABEL owner="platform-team"\n' > "$RUNNER_TEMP/retag/Dockerfile"
           IFS=',' read -ra TAGS <<< "${BASE_TAG},${NEWER_TAGS}"
           for tag in "${TAGS[@]}"; do
             tag="$(echo "$tag" | xargs)"

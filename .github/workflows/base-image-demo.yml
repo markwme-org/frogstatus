@@ -1,0 +1,113 @@
+name: Base Image Demo
+
+# One-off workflow that prepares the Xray Base Image Detection and Smart Remediation demo.
+# It does not touch the FrogStatus pipeline (ci.yml).
+#
+#  1. Pulls an old base image and some newer tags of the same image THROUGH Artifactory,
+#     so Xray scans them on this platform. Base image detection needs the base image
+#     scanned on the same platform as the application image, and Smart Remediation only
+#     suggests base image versions that Xray has already scanned.
+#  2. Builds an application image FROM the old base and pushes it to Artifactory.
+#
+# Run it from the Actions tab, or: gh workflow run base-image-demo.yml
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_tag:
+        description: "Old base image tag the application image is built FROM (official node image)"
+        required: false
+        default: "16.20.2-alpine3.18"
+      newer_tags:
+        description: "Comma-separated newer tags of the same image to cache and scan (Smart Remediation candidates)"
+        required: false
+        default: "18-alpine,20.9.0-alpine3.18,20-alpine,22-alpine"
+      image_tag:
+        description: "Tag for the application image"
+        required: false
+        default: "node16-legacy"
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  JF_URL: ${{ vars.JF_URL }}
+  JF_OIDC_PROVIDER: ${{ vars.JF_OIDC_PROVIDER }}
+  JF_PROJECT: ${{ vars.JF_PROJECT_KEY }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+
+      - uses: ./.github/actions/setup-jfrog-cli
+      - run: jf -v && jf rt ping
+
+      - name: Work out the registry paths
+        id: reg
+        env:
+          DOCKER_REPO: ${{ vars.JF_DOCKER_REPOSITORY }}
+        run: |
+          HOST="${JF_URL#https://}"; HOST="${HOST#http://}"; HOST="${HOST%/}"
+          echo "prefix=${HOST}/${DOCKER_REPO}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the old base image and the newer candidates through Artifactory
+        env:
+          PREFIX: ${{ steps.reg.outputs.prefix }}
+          BASE_TAG: ${{ inputs.base_tag }}
+          NEWER_TAGS: ${{ inputs.newer_tags }}
+        run: |
+          # The old base must pull, so a failure here fails the job.
+          jf docker pull "${PREFIX}/node:${BASE_TAG}"
+          # Newer tags are best effort: a tag that no longer exists is only a warning.
+          IFS=',' read -ra TAGS <<< "$NEWER_TAGS"
+          for tag in "${TAGS[@]}"; do
+            tag="$(echo "$tag" | xargs)"
+            [ -z "$tag" ] && continue
+            jf docker pull "${PREFIX}/node:${tag}" || echo "::warning::could not pull node:${tag}"
+          done
+
+      - name: Install the application dependencies through Artifactory
+        working-directory: base-image-demo/app
+        env:
+          JF_NPM_REPOSITORY: ${{ vars.JF_NPM_REPOSITORY }}
+        run: |
+          jf npmc --global=true --repo-resolve "$JF_NPM_REPOSITORY"
+          jf npm install --omit=dev
+
+      - name: Build and push the application image
+        id: image
+        env:
+          PREFIX: ${{ steps.reg.outputs.prefix }}
+          BASE_TAG: ${{ inputs.base_tag }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          IMAGE="${PREFIX}/base-image-demo:${IMAGE_TAG}"
+          # --provenance=false keeps the tag a plain manifest (the JFrog CLI cannot read
+          # layers from BuildKit's default manifest list).
+          jf docker build --provenance=false \
+            --build-arg BASE_IMAGE="${PREFIX}/node:${BASE_TAG}" \
+            -f base-image-demo/Dockerfile -t "$IMAGE" base-image-demo
+          jf docker push "$IMAGE"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          BASE_TAG: ${{ inputs.base_tag }}
+          NEWER_TAGS: ${{ inputs.newer_tags }}
+        run: |
+          {
+            echo "### Base image demo"
+            echo "- Application image: \`${IMAGE}\`"
+            echo "- Built FROM: \`node:${BASE_TAG}\` (pulled through Artifactory)"
+            echo "- Newer tags cached for Smart Remediation: \`${NEWER_TAGS}\`"
+            echo ""
+            echo "Xray scans these asynchronously. Allow a few minutes, then open the image's scan results."
+          } >> "$GITHUB_STEP_SUMMARY"

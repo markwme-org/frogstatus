@@ -78,6 +78,31 @@ jobs:
             jf docker pull "${LEGACY}/library/node:${tag}" || echo "::warning::could not pull node:${tag}"
           done
 
+      - name: Republish the base images as single-platform tagged images
+        # A multi-platform image pulled through a remote repo is stored as a manifest list under
+        # its tag, with the real image under a sha256__ folder. Xray then names it by that folder
+        # and Smart Remediation suggests "FROM ...:sha256__...". A single-platform image pushed
+        # to a local repo keeps manifest.json under the tag, so the suggestion reads as a tag.
+        # The layers are identical, so Xray still recognises them as the same base image.
+        env:
+          PREFIX: ${{ steps.reg.outputs.prefix }}
+          LEGACY: ${{ steps.reg.outputs.legacy }}
+          BASE_TAG: ${{ inputs.base_tag }}
+          NEWER_TAGS: ${{ inputs.newer_tags }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/retag"
+          printf 'ARG SRC\nFROM ${SRC}\n' > "$RUNNER_TEMP/retag/Dockerfile"
+          IFS=',' read -ra TAGS <<< "${BASE_TAG},${NEWER_TAGS}"
+          for tag in "${TAGS[@]}"; do
+            tag="$(echo "$tag" | xargs)"
+            [ -z "$tag" ] && continue
+            jf docker build --provenance=false --platform linux/amd64 \
+              --build-arg SRC="${LEGACY}/library/node:${tag}" \
+              -f "$RUNNER_TEMP/retag/Dockerfile" -t "${PREFIX}/node:${tag}" "$RUNNER_TEMP/retag" \
+              && jf docker push "${PREFIX}/node:${tag}" \
+              || echo "::warning::could not republish node:${tag}"
+          done
+
       - name: Install the application dependencies through Artifactory
         working-directory: base-image-demo/app
         env:
@@ -98,7 +123,7 @@ jobs:
           # --provenance=false keeps the tag a plain manifest (the JFrog CLI cannot read
           # layers from BuildKit's default manifest list).
           jf docker build --provenance=false \
-            --build-arg BASE_IMAGE="${LEGACY}/library/node:${BASE_TAG}" \
+            --build-arg BASE_IMAGE="${PREFIX}/node:${BASE_TAG}" \
             -f base-image-demo/Dockerfile -t "$IMAGE" base-image-demo
           jf docker push "$IMAGE"
           echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"

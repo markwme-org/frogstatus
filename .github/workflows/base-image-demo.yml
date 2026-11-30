@@ -3,7 +3,8 @@ name: Base Image Demo
 # One-off workflow that prepares the Xray Base Image Detection and Smart Remediation demo.
 # It does not touch the FrogStatus pipeline (ci.yml).
 #
-#  1. Pulls an old base image and some newer tags of the same image THROUGH Artifactory,
+#  1. Pulls an old base image and some newer tags of the same image THROUGH Artifactory
+#     (the uncurated fs-docker-legacy-remote repo),
 #     so Xray scans them on this platform. Base image detection needs the base image
 #     scanned on the same platform as the application image, and Smart Remediation only
 #     suggests base image versions that Xray has already scanned.
@@ -53,24 +54,28 @@ jobs:
         id: reg
         env:
           DOCKER_REPO: ${{ vars.JF_DOCKER_REPOSITORY }}
+          LEGACY_REPO: fs-docker-legacy-remote
         run: |
           HOST="${JF_URL#https://}"; HOST="${HOST#http://}"; HOST="${HOST%/}"
           echo "prefix=${HOST}/${DOCKER_REPO}" >> "$GITHUB_OUTPUT"
+          # Base images come from a separate remote repo to Docker Hub that is excluded
+          # from Curation's CVE policies, which would otherwise refuse old vulnerable images.
+          echo "legacy=${HOST}/${LEGACY_REPO}" >> "$GITHUB_OUTPUT"
 
       - name: Cache the old base image and the newer candidates through Artifactory
         env:
-          PREFIX: ${{ steps.reg.outputs.prefix }}
+          LEGACY: ${{ steps.reg.outputs.legacy }}
           BASE_TAG: ${{ inputs.base_tag }}
           NEWER_TAGS: ${{ inputs.newer_tags }}
         run: |
           # The old base must pull, so a failure here fails the job.
-          jf docker pull "${PREFIX}/library/node:${BASE_TAG}"
+          jf docker pull "${LEGACY}/library/node:${BASE_TAG}"
           # Newer tags are best effort: a tag that no longer exists is only a warning.
           IFS=',' read -ra TAGS <<< "$NEWER_TAGS"
           for tag in "${TAGS[@]}"; do
             tag="$(echo "$tag" | xargs)"
             [ -z "$tag" ] && continue
-            jf docker pull "${PREFIX}/library/node:${tag}" || echo "::warning::could not pull node:${tag}"
+            jf docker pull "${LEGACY}/library/node:${tag}" || echo "::warning::could not pull node:${tag}"
           done
 
       - name: Install the application dependencies through Artifactory
@@ -85,6 +90,7 @@ jobs:
         id: image
         env:
           PREFIX: ${{ steps.reg.outputs.prefix }}
+          LEGACY: ${{ steps.reg.outputs.legacy }}
           BASE_TAG: ${{ inputs.base_tag }}
           IMAGE_TAG: ${{ inputs.image_tag }}
         run: |
@@ -92,7 +98,7 @@ jobs:
           # --provenance=false keeps the tag a plain manifest (the JFrog CLI cannot read
           # layers from BuildKit's default manifest list).
           jf docker build --provenance=false \
-            --build-arg BASE_IMAGE="${PREFIX}/library/node:${BASE_TAG}" \
+            --build-arg BASE_IMAGE="${LEGACY}/library/node:${BASE_TAG}" \
             -f base-image-demo/Dockerfile -t "$IMAGE" base-image-demo
           jf docker push "$IMAGE"
           echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"

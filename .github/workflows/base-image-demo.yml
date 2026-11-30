@@ -64,13 +64,13 @@ jobs:
           NEWER_TAGS: ${{ inputs.newer_tags }}
         run: |
           # The old base must pull, so a failure here fails the job.
-          jf docker pull "${PREFIX}/node:${BASE_TAG}"
+          jf docker pull "${PREFIX}/library/node:${BASE_TAG}"
           # Newer tags are best effort: a tag that no longer exists is only a warning.
           IFS=',' read -ra TAGS <<< "$NEWER_TAGS"
           for tag in "${TAGS[@]}"; do
             tag="$(echo "$tag" | xargs)"
             [ -z "$tag" ] && continue
-            jf docker pull "${PREFIX}/node:${tag}" || echo "::warning::could not pull node:${tag}"
+            jf docker pull "${PREFIX}/library/node:${tag}" || echo "::warning::could not pull node:${tag}"
           done
 
       - name: Install the application dependencies through Artifactory
@@ -92,7 +92,7 @@ jobs:
           # --provenance=false keeps the tag a plain manifest (the JFrog CLI cannot read
           # layers from BuildKit's default manifest list).
           jf docker build --provenance=false \
-            --build-arg BASE_IMAGE="${PREFIX}/node:${BASE_TAG}" \
+            --build-arg BASE_IMAGE="${PREFIX}/library/node:${BASE_TAG}" \
             -f base-image-demo/Dockerfile -t "$IMAGE" base-image-demo
           jf docker push "$IMAGE"
           echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"

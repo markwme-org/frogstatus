@@ -128,6 +128,13 @@ jobs:
           jf docker push "$IMAGE"
           echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
 
+      - name: Remove the cached remote copies of the base images
+        # The pulls above leave multi-platform tag entries and in-toto attestation manifests in
+        # the remote cache. Xray scans those as images with no findings and offers them as base
+        # image candidates, which wins Quickest Fix / Least Vulnerable. The tagged copies in the
+        # local repo are all the demo needs, so remove the cache entries.
+        run: jf rt del "fs-docker-legacy-remote-cache/library/node/" --quiet
+
       - name: Summary
         env:
           IMAGE: ${{ steps.image.outputs.image }}
